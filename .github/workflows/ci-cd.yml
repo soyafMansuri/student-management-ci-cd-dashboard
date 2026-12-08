@@ -216,24 +216,37 @@ jobs:
           ssh $SSH_OPTS "$EC2_USER@$EC2_HOST" \
             "cd '$DEPLOY_DIR' && chmod +x deploy/*.sh && IMAGE_REPO='$IMAGE_REPO' ./deploy/deploy.sh '$GITHUB_SHA'"
 
+      
       - name: Verify deployment health
         id: verify
         if: steps.cfg.outputs.configured == 'true'
-        env:
-          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL }}
         run: |
-          URL="${APP_PUBLIC_URL:-http://$EC2_HOST:8082}"
+          SSH_OPTS="-i $HOME/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes"
+
+          ssh $SSH_OPTS "$EC2_USER@$EC2_HOST" "bash -s -- '$GITHUB_SHA'" <<'REMOTE'
+          set -eu
+
+          EXPECTED_SHA="$1"
+          URL="http://127.0.0.1:8082/api/health"
+
           for i in $(seq 1 15); do
-            body=$(curl -fsS --max-time 5 "$URL/api/health" 2>/dev/null || true)
-            if printf '%s' "$body" | python3 -c "import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get('status')=='ok' and d.get('version')==sys.argv[1] else 1)" "$GITHUB_SHA" 2>/dev/null; then
-              echo "Healthy and running $GITHUB_SHA"
+            body=$(curl -fsS --max-time 5 "$URL" 2>/dev/null || true)
+
+            if printf '%s' "$body" | python3 -c \
+              'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("status")=="ok" and d.get("version")==sys.argv[1] else 1)' \
+              "$EXPECTED_SHA" 2>/dev/null; then
+              echo "Healthy and running $EXPECTED_SHA"
               exit 0
             fi
+
             echo "Attempt $i: not healthy yet"
             sleep 4
           done
-          echo "::error::Deployment health check failed at $URL/api/health"
+
+          echo "Health check failed. Actual response:"
+          curl -i --max-time 5 "$URL" || true
           exit 1
+          REMOTE
 
       - name: Roll back after failed health check
         if: failure() && steps.deploy.outcome == 'success' && steps.verify.outcome == 'failure'
